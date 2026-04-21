@@ -1,0 +1,1751 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>おんぶにだっこラン！</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+  background: #ffe0f0;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 100vh;
+  font-family: 'Segoe UI', 'Hiragino Sans', 'Meiryo', sans-serif;
+  overflow: hidden;
+}
+#gameContainer {
+  position: relative;
+  border: 3px solid #ff7eb3;
+  border-radius: 12px;
+  overflow: hidden;
+  box-shadow: 0 0 30px rgba(255, 126, 179, 0.4);
+}
+canvas {
+  display: block;
+}
+#ui-overlay {
+  position: absolute;
+  top: 0; left: 0; right: 0; bottom: 0;
+  pointer-events: none;
+}
+#score-display {
+  position: absolute;
+  top: 15px;
+  right: 20px;
+  color: #5a3e7a;
+  font-size: 24px;
+  font-weight: bold;
+  text-shadow: 1px 1px 2px rgba(255,255,255,0.8);
+}
+#state-display {
+  position: absolute;
+  top: 15px;
+  left: 20px;
+  color: #5a3e7a;
+  font-size: 18px;
+  font-weight: bold;
+  text-shadow: 1px 1px 2px rgba(255,255,255,0.8);
+}
+#help-display {
+  position: absolute;
+  bottom: 15px;
+  left: 0; right: 0;
+  text-align: center;
+  color: rgba(120,80,160,0.6);
+  font-size: 14px;
+}
+</style>
+</head>
+<body>
+
+<div id="gameContainer">
+  <canvas id="gameCanvas" width="800" height="500"></canvas>
+  <div id="ui-overlay">
+    <div id="score-display">スコア: 0</div>
+    <div id="state-display"></div>
+    <div id="help-display">スペースキー or クリック で切り替え</div>
+  </div>
+</div>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const scoreDisplay = document.getElementById('score-display');
+const stateDisplay = document.getElementById('state-display');
+const helpDisplay = document.getElementById('help-display');
+
+// ===== Game State =====
+const GAME_STATE = { TITLE: 0, PLAYING: 1, GAMEOVER: 2 };
+let gameState = GAME_STATE.TITLE;
+
+// ===== Constants =====
+const GROUND_Y = 400;
+const ONBU_Y = GROUND_Y - 110;   // high position (on back)
+const DAKKO_Y = GROUND_Y - 60;   // low position (in arms)
+const PLAYER_X = 120;
+
+// Obstacle lanes
+const UPPER_OBSTACLE_Y = ONBU_Y - 10;
+const LOWER_OBSTACLE_Y = GROUND_Y - 30;
+
+// Power-up duration (frames, ~4 seconds at 60fps)
+const POWERUP_DURATION = 240;
+const COFFEE_DURATION = 300;
+const HORIGUCHI_DURATION = 240;
+const FLY_Y = GROUND_Y - 200; // air position
+
+// ===== Game Variables =====
+let score = 0;
+let highScore = parseInt(localStorage.getItem('onbuDakkoHighScore') || '0');
+let isOnbu = true;
+let playerY = ONBU_Y;
+let targetY = ONBU_Y;
+let obstacles = [];
+let particles = [];
+let items = [];
+let floatingTexts = [];
+let bgOffset = 0;
+let gameSpeed = 3;
+let baseGameSpeed = 3;
+let spawnTimer = 0;
+let spawnInterval = 90;
+let itemSpawnTimer = 0;
+let frameCount = 0;
+let switchAnimation = 0;
+let shakeX = 0;
+let shakeY = 0;
+let flashAlpha = 0;
+
+// Power-up states
+let hiraguchiPower = 0;
+let takeharaPower = 0;
+let coffeeTimer = 0;
+let horiguchiPower = 0;
+
+// Dialogue system
+let dialogue = null;
+let lastDialogueMilestone = 0;
+
+const DIALOGUES = {
+  500:  { speaker: '平口', text: 'ここは私に任せて！', color: '#2E7D32' },
+  1000: { speaker: '武原', text: '大丈夫、ちゃんと見てるから。', color: '#C2185B' },
+  1500: { speaker: '平口', text: '焦らなくていいよ、私がついてる。', color: '#2E7D32' },
+  2000: { speaker: '武原', text: '落ち着いて。次は右から来るかも。', color: '#C2185B' },
+  2500: { speaker: '平口', text: 'いい感じ！このまま乗っかってて！', color: '#2E7D32' },
+  3000: { speaker: '武原', text: '任せて。私たちが守るから。', color: '#C2185B' },
+  4000: { speaker: '平口', text: 'どこまでも連れてってあげる！', color: '#2E7D32' },
+  5000: { speaker: '武原', text: '二人いれば怖いものなしでしょ？', color: '#C2185B' },
+  6000: { speaker: '平口', text: 'ここまで来たの、すごいことだよ。', color: '#2E7D32' },
+  7000: { speaker: '武原', text: 'まだまだ余裕。しっかり掴まってて。', color: '#C2185B' },
+  8000: { speaker: '平口&武原', text: '私たちがついてるから、安心して！', color: '#5a3e7a' },
+};
+
+const GAMEOVER_DIALOGUES = [
+  { speaker: '平口', text: 'お疲れさま！よく頑張ったね。', color: '#2E7D32' },
+  { speaker: '武原', text: 'ドンマイ。また一緒に走ろう。', color: '#C2185B' },
+  { speaker: '平口', text: '次はもっと遠くまで行けるよ！', color: '#2E7D32' },
+  { speaker: '武原', text: '休憩したらまた付き合うから。', color: '#C2185B' },
+  { speaker: '平口&武原', text: 'いつでも頼ってね！', color: '#5a3e7a' },
+];
+
+const HIRAGUCHI_POWERUP_LINES = [
+  '本気出すよ！',
+  'パワー全開！',
+  'しっかり掴まってて！',
+  '私に乗っかってれば安心でしょ？',
+  'ここは力技で突破！',
+  '腕が鳴るね！',
+  'アタイ ツヨイ。',
+  'テキ コワクナイ。',
+  'ウデ ナッタ。',
+  'マカセロ。ススム。',
+  'アタイ マモル。',
+  'パワー モラッタ。イクゾ。',
+];
+
+const TAKEHARA_POWERUP_LINES = [
+  '分析完了。',
+  '全部見えてる。',
+  '私に任せて。',
+  '知識は力なり、ってね。',
+  'この程度、想定内。',
+  '対策済み。行くよ。',
+];
+
+const COFFEE_LINES = [
+  { speaker: '平口', text: 'ちょっと一息つこうか。', color: '#2E7D32' },
+  { speaker: '武原', text: 'コーヒーブレイクね。', color: '#C2185B' },
+  { speaker: '平口', text: '休むのも大事だよ。', color: '#2E7D32' },
+  { speaker: '武原', text: '焦らなくて大丈夫。', color: '#C2185B' },
+];
+
+const HORIGUCHI_LINES = [
+  '私が来たからにはもう安心！',
+  'ひとっ飛びで行くよ！',
+  '空の上なら怖いものなし！',
+  'つかまってて、飛ばすよ！',
+  '任せなさい！',
+];
+
+// ===== Colors =====
+const COLORS = {
+  sky: '#87CEEB',
+  ground: '#90EE90',
+  groundTop: '#7CCD7C',
+  hiraguchi: '#3CB371',
+  takehara: '#FF69B4',
+  kondo: '#FFD700',
+  obstacle: '#ff6b6b',
+};
+
+// ===== Input =====
+function toggleState() {
+  if (gameState === GAME_STATE.TITLE) {
+    startGame();
+    return;
+  }
+  if (gameState === GAME_STATE.GAMEOVER) {
+    gameState = GAME_STATE.TITLE;
+    return;
+  }
+  isOnbu = !isOnbu;
+  targetY = isOnbu ? ONBU_Y : DAKKO_Y;
+  switchAnimation = 15;
+  for (let i = 0; i < 8; i++) {
+    particles.push({
+      x: PLAYER_X + 20,
+      y: playerY + 20,
+      vx: (Math.random() - 0.5) * 6,
+      vy: (Math.random() - 0.5) * 6,
+      life: 20 + Math.random() * 15,
+      maxLife: 35,
+      color: isOnbu ? COLORS.hiraguchi : COLORS.takehara,
+      size: 3 + Math.random() * 4,
+    });
+  }
+}
+
+document.addEventListener('keydown', (e) => {
+  if (e.code === 'Space') { e.preventDefault(); toggleState(); }
+});
+canvas.addEventListener('click', toggleState);
+canvas.addEventListener('touchstart', (e) => { e.preventDefault(); toggleState(); });
+
+// ===== Game Functions =====
+function startGame() {
+  gameState = GAME_STATE.PLAYING;
+  score = 0;
+  isOnbu = true;
+  playerY = ONBU_Y;
+  targetY = ONBU_Y;
+  obstacles = [];
+  particles = [];
+  items = [];
+  floatingTexts = [];
+  gameSpeed = 3;
+  baseGameSpeed = 3;
+  spawnTimer = 0;
+  spawnInterval = 90;
+  itemSpawnTimer = 0;
+  frameCount = 0;
+  shakeX = 0;
+  shakeY = 0;
+  flashAlpha = 0;
+  hiraguchiPower = 0;
+  takeharaPower = 0;
+  coffeeTimer = 0;
+  horiguchiPower = 0;
+  dialogue = null;
+  lastDialogueMilestone = 0;
+}
+
+function showDialogue(d) {
+  dialogue = { ...d, life: 180, maxLife: 180 };
+}
+
+function spawnObstacle() {
+  let isUpper = Math.random() < 0.5;
+
+  // Prevent impossible patterns: if the last obstacle is in the opposite lane
+  // and still close to the right edge, force same lane so the player can dodge
+  const MIN_SWITCH_GAP = 150;
+  const last = obstacles[obstacles.length - 1];
+  if (last && last.isUpper !== isUpper && last.x > canvas.width - MIN_SWITCH_GAP) {
+    isUpper = last.isUpper;
+  }
+
+  const types = isUpper
+    ? [
+        { emoji: '📧', label: 'メール', w: 40, h: 35 },
+        { emoji: '📋', label: '書類', w: 35, h: 40 },
+        { emoji: '💣', label: '爆弾', w: 35, h: 35 },
+      ]
+    : [
+        { emoji: '🐛', label: 'バグ', w: 40, h: 30 },
+        { emoji: '⏰', label: '締切', w: 35, h: 35 },
+        { emoji: '📚', label: '書類山', w: 45, h: 40 },
+      ];
+
+  const type = types[Math.floor(Math.random() * types.length)];
+
+  obstacles.push({
+    x: canvas.width + 50,
+    y: isUpper ? UPPER_OBSTACLE_Y : LOWER_OBSTACLE_Y,
+    w: type.w,
+    h: type.h,
+    isUpper: isUpper,
+    emoji: type.emoji,
+    label: type.label,
+    passed: false,
+  });
+}
+
+function spawnItem() {
+  // Pick random lane (upper or lower)
+  let isUpper = Math.random() < 0.5;
+
+  // Check if an obstacle is too close in the same lane near the right edge
+  // If so, try the other lane. If both blocked, skip this spawn.
+  const ITEM_SAFE_GAP = 120;
+  const spawnX = canvas.width + 50;
+
+  function laneBlocked(upper) {
+    for (const obs of obstacles) {
+      if (obs.isUpper === upper && Math.abs(obs.x - spawnX) < ITEM_SAFE_GAP) return true;
+    }
+    for (const it of items) {
+      if (it.isUpper === upper && Math.abs(it.x - spawnX) < ITEM_SAFE_GAP) return true;
+    }
+    return false;
+  }
+
+  if (laneBlocked(isUpper)) {
+    isUpper = !isUpper;
+    if (laneBlocked(isUpper)) return; // both lanes blocked, skip
+  }
+
+  const y = isUpper ? UPPER_OBSTACLE_Y : LOWER_OBSTACLE_Y;
+
+  // Weighted random: horiguchi is super rare!
+  const r = Math.random();
+  let type;
+  if (r < 0.15) {
+    type = { emoji: '⭐', kind: 'horiguchi', label: '堀口さん', w: 40, h: 40 };
+  } else if (r < 0.28) {
+    type = { emoji: '☕', kind: 'coffee', label: 'コーヒー', w: 35, h: 35 };
+  } else if (r < 0.57) {
+    type = { emoji: '💪', kind: 'dumbbell', label: 'ダンベル', w: 35, h: 35 };
+  } else {
+    type = { emoji: '📖', kind: 'book', label: '技術書', w: 35, h: 35 };
+  }
+
+  items.push({
+    x: spawnX,
+    y: y,
+    w: type.w,
+    h: type.h,
+    isUpper: isUpper,
+    emoji: type.emoji,
+    kind: type.kind,
+    label: type.label,
+    bobOffset: Math.random() * Math.PI * 2,
+  });
+}
+
+function checkCollision(obs) {
+  const playerH = 45;
+  const playerW = 40;
+
+  // Upper obstacles hit onbu (high) state
+  if (obs.isUpper && !isOnbu) return false;
+  // Lower obstacles hit dakko (low) state
+  if (!obs.isUpper && isOnbu) return false;
+
+  const px = PLAYER_X;
+  const py = playerY;
+  return (
+    px < obs.x + obs.w - 10 &&
+    px + playerW > obs.x + 10 &&
+    py < obs.y + obs.h - 5 &&
+    py + playerH > obs.y + 5
+  );
+}
+
+function checkItemCollision(item) {
+  const playerH = 45;
+  const playerW = 40;
+
+  // Items can be collected in any state, but must be in matching lane
+  if (item.isUpper && !isOnbu) return false;
+  if (!item.isUpper && isOnbu) return false;
+
+  const px = PLAYER_X;
+  const py = playerY;
+  return (
+    px < item.x + item.w - 5 &&
+    px + playerW > item.x + 5 &&
+    py < item.y + item.h &&
+    py + playerH > item.y
+  );
+}
+
+function collectItem(item) {
+  // Spawn collect particles
+  const colors = {
+    coffee: ['#8D6E63', '#FFCC80', '#FFF8E1'],
+    dumbbell: ['#FF6D00', '#FFB74D', '#FFF3E0'],
+    book: ['#42A5F5', '#90CAF9', '#E3F2FD'],
+    horiguchi: ['#FFD700', '#FF6F00', '#FFF176'],
+  };
+  const pColors = colors[item.kind];
+  for (let i = 0; i < 12; i++) {
+    particles.push({
+      x: item.x + item.w / 2,
+      y: item.y + item.h / 2,
+      vx: (Math.random() - 0.5) * 8,
+      vy: (Math.random() - 0.5) * 8,
+      life: 25 + Math.random() * 15,
+      maxLife: 40,
+      color: pColors[Math.floor(Math.random() * pColors.length)],
+      size: 4 + Math.random() * 4,
+    });
+  }
+
+  if (item.kind === 'coffee') {
+    coffeeTimer = COFFEE_DURATION;
+    floatingTexts.push({
+      x: item.x, y: item.y, text: '☕ スローダウン！', life: 60, maxLife: 60, color: '#6D4C41',
+    });
+    const cl = COFFEE_LINES[Math.floor(Math.random() * COFFEE_LINES.length)];
+    showDialogue(cl);
+  } else if (item.kind === 'dumbbell') {
+    hiraguchiPower = POWERUP_DURATION;
+    floatingTexts.push({
+      x: item.x, y: item.y, text: '💪 平口パワー！', life: 60, maxLife: 60, color: '#E65100',
+    });
+    const line = HIRAGUCHI_POWERUP_LINES[Math.floor(Math.random() * HIRAGUCHI_POWERUP_LINES.length)];
+    showDialogue({ speaker: '平口', text: line, color: '#2E7D32' });
+  } else if (item.kind === 'book') {
+    takeharaPower = POWERUP_DURATION;
+    floatingTexts.push({
+      x: item.x, y: item.y, text: '📖 武原パワー！', life: 60, maxLife: 60, color: '#1565C0',
+    });
+    const line = TAKEHARA_POWERUP_LINES[Math.floor(Math.random() * TAKEHARA_POWERUP_LINES.length)];
+    showDialogue({ speaker: '武原', text: line, color: '#C2185B' });
+  } else if (item.kind === 'horiguchi') {
+    horiguchiPower = HORIGUCHI_DURATION;
+    floatingTexts.push({
+      x: item.x, y: item.y, text: '⭐ 堀口さん参上！', life: 80, maxLife: 80, color: '#FF6F00',
+    });
+    const line = HORIGUCHI_LINES[Math.floor(Math.random() * HORIGUCHI_LINES.length)];
+    showDialogue({ speaker: '堀口', text: line, color: '#FF6F00' });
+    // Big celebration particles
+    for (let i = 0; i < 20; i++) {
+      particles.push({
+        x: item.x + item.w / 2,
+        y: item.y + item.h / 2,
+        vx: (Math.random() - 0.5) * 12,
+        vy: (Math.random() - 0.5) * 12,
+        life: 30 + Math.random() * 20,
+        maxLife: 50,
+        color: ['#FFD700', '#FF6F00', '#FFF176', '#FFAB00'][Math.floor(Math.random() * 4)],
+        size: 5 + Math.random() * 6,
+      });
+    }
+  }
+}
+
+function destroyObstacle(obs, i) {
+  // Destroy effect particles
+  const isHiraguchi = obs.isUpper;
+  for (let j = 0; j < 10; j++) {
+    particles.push({
+      x: obs.x + obs.w / 2,
+      y: obs.y + obs.h / 2,
+      vx: (Math.random() - 0.5) * 12,
+      vy: (Math.random() - 0.5) * 12,
+      life: 20 + Math.random() * 15,
+      maxLife: 35,
+      color: isHiraguchi
+        ? ['#FF6D00', '#FFB74D', '#FF8F00'][Math.floor(Math.random() * 3)]
+        : ['#42A5F5', '#90CAF9', '#64B5F6'][Math.floor(Math.random() * 3)],
+      size: 5 + Math.random() * 5,
+    });
+  }
+  // Floating text
+  floatingTexts.push({
+    x: obs.x, y: obs.y,
+    text: isHiraguchi ? '💥 破壊！' : '✨ 消滅！',
+    life: 40, maxLife: 40,
+    color: isHiraguchi ? '#FF6D00' : '#1E88E5',
+  });
+  score += 25;
+  obstacles.splice(i, 1);
+}
+
+// ===== Drawing Functions =====
+function drawBackground() {
+  // Bright sky
+  const skyGrad = ctx.createLinearGradient(0, 0, 0, GROUND_Y);
+  skyGrad.addColorStop(0, '#64B5F6');
+  skyGrad.addColorStop(1, '#BBDEFB');
+  ctx.fillStyle = skyGrad;
+  ctx.fillRect(0, 0, canvas.width, GROUND_Y);
+
+  // Coffee warm tint
+  if (coffeeTimer > 0) {
+    ctx.fillStyle = `rgba(255,224,178,${Math.min(coffeeTimer / 60, 1) * 0.2})`;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  }
+
+  // Clouds
+  ctx.fillStyle = 'rgba(255,255,255,0.8)';
+  for (let i = 0; i < 6; i++) {
+    const cx = ((i * 160 - bgOffset * 0.3) % (canvas.width + 200) + canvas.width + 200) % (canvas.width + 200) - 100;
+    const cy = 40 + (i * 73) % 120;
+    const cw = 60 + (i * 17) % 40;
+    ctx.beginPath();
+    ctx.arc(cx, cy, cw * 0.4, 0, Math.PI * 2);
+    ctx.arc(cx + cw * 0.3, cy - 10, cw * 0.3, 0, Math.PI * 2);
+    ctx.arc(cx - cw * 0.25, cy + 5, cw * 0.25, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Sun
+  ctx.fillStyle = '#FFE082';
+  ctx.beginPath();
+  ctx.arc(680, 60, 35, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#FFF9C4';
+  ctx.beginPath();
+  ctx.arc(680, 60, 28, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Distant hills
+  ctx.fillStyle = '#A5D6A7';
+  for (let i = 0; i < 8; i++) {
+    const hx = ((i * 130 - bgOffset * 0.4) % (canvas.width + 200) + canvas.width + 200) % (canvas.width + 200) - 100;
+    ctx.beginPath();
+    ctx.arc(hx, GROUND_Y + 10, 80 + (i % 3) * 20, Math.PI, 0);
+    ctx.fill();
+  }
+
+  // Ground (grass)
+  const groundGrad = ctx.createLinearGradient(0, GROUND_Y, 0, canvas.height);
+  groundGrad.addColorStop(0, '#66BB6A');
+  groundGrad.addColorStop(1, '#43A047');
+  ctx.fillStyle = groundGrad;
+  ctx.fillRect(0, GROUND_Y, canvas.width, canvas.height - GROUND_Y);
+
+  // Ground line
+  ctx.strokeStyle = '#4CAF50';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(0, GROUND_Y);
+  ctx.lineTo(canvas.width, GROUND_Y);
+  ctx.stroke();
+
+  // Flowers on ground
+  const flowerColors = ['#FF80AB', '#FFD54F', '#CE93D8', '#80DEEA', '#FFAB91'];
+  for (let i = 0; i < 15; i++) {
+    const fx = ((i * 60 - bgOffset * 2) % canvas.width + canvas.width) % canvas.width;
+    const fy = GROUND_Y + 15 + (i % 4) * 18;
+    ctx.fillStyle = flowerColors[i % flowerColors.length];
+    ctx.beginPath();
+    ctx.arc(fx, fy, 4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#FFF176';
+    ctx.beginPath();
+    ctx.arc(fx, fy, 2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function drawPowerAura() {
+  const bounce = Math.sin(frameCount * 0.15) * 3;
+
+  // Hiraguchi power aura (orange flames)
+  if (hiraguchiPower > 0 && isOnbu) {
+    const flicker = Math.sin(frameCount * 0.3) * 3;
+    const alpha = Math.min(hiraguchiPower / 30, 1) * 0.5;
+    // Outer glow
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.shadowColor = '#FF6D00';
+    ctx.shadowBlur = 25 + flicker;
+    ctx.fillStyle = 'rgba(255,109,0,0.3)';
+    ctx.beginPath();
+    ctx.arc(PLAYER_X + 20, playerY + bounce + 30, 35 + flicker, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    // Fire particles rising
+    if (frameCount % 3 === 0) {
+      particles.push({
+        x: PLAYER_X + 10 + Math.random() * 25,
+        y: playerY + bounce + 50,
+        vx: (Math.random() - 0.5) * 2,
+        vy: -Math.random() * 3 - 1,
+        life: 15 + Math.random() * 10,
+        maxLife: 25,
+        color: ['#FF6D00', '#FFB74D', '#FFCC02'][Math.floor(Math.random() * 3)],
+        size: 3 + Math.random() * 3,
+      });
+    }
+  }
+
+  // Takehara power aura (blue sparkles + glasses shine)
+  if (takeharaPower > 0 && !isOnbu) {
+    const sparkle = Math.sin(frameCount * 0.4) * 3;
+    const alpha = Math.min(takeharaPower / 30, 1) * 0.5;
+    // Outer glow
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.shadowColor = '#42A5F5';
+    ctx.shadowBlur = 25 + sparkle;
+    ctx.fillStyle = 'rgba(66,165,245,0.25)';
+    ctx.beginPath();
+    ctx.arc(PLAYER_X + 20, playerY + bounce + 15, 35 + sparkle, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    // Sparkle particles
+    if (frameCount % 4 === 0) {
+      const angle = Math.random() * Math.PI * 2;
+      const dist = 20 + Math.random() * 20;
+      particles.push({
+        x: PLAYER_X + 20 + Math.cos(angle) * dist,
+        y: playerY + bounce + 15 + Math.sin(angle) * dist,
+        vx: (Math.random() - 0.5) * 1.5,
+        vy: -Math.random() * 2,
+        life: 15 + Math.random() * 10,
+        maxLife: 25,
+        color: ['#42A5F5', '#90CAF9', '#E3F2FD', '#FFFFFF'][Math.floor(Math.random() * 4)],
+        size: 2 + Math.random() * 3,
+      });
+    }
+    // Glasses shine effect
+    if (frameCount % 20 < 5) {
+      ctx.save();
+      ctx.globalAlpha = 0.8;
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.arc(PLAYER_X + 16, playerY + bounce - 7, 3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(PLAYER_X + 26, playerY + bounce - 7, 3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  // Coffee steam effect
+  if (coffeeTimer > 0) {
+    if (frameCount % 5 === 0) {
+      particles.push({
+        x: PLAYER_X + 15 + Math.random() * 15,
+        y: playerY + bounce - 5,
+        vx: (Math.random() - 0.5) * 1,
+        vy: -Math.random() * 1.5 - 0.5,
+        life: 20 + Math.random() * 15,
+        maxLife: 35,
+        color: 'rgba(180,160,140,0.6)',
+        size: 4 + Math.random() * 4,
+      });
+    }
+  }
+}
+
+function drawHoriguchiMode(bounce) {
+  ctx.save();
+  ctx.translate(PLAYER_X, playerY + bounce);
+
+  // Wind/speed effect behind
+  ctx.strokeStyle = 'rgba(255,215,0,0.4)';
+  ctx.lineWidth = 2;
+  for (let i = 0; i < 5; i++) {
+    const lx = -20 - i * 15 + Math.sin(frameCount * 0.3 + i) * 5;
+    const ly = 10 + i * 10;
+    ctx.beginPath();
+    ctx.moveTo(lx, ly);
+    ctx.lineTo(lx - 25, ly);
+    ctx.stroke();
+  }
+
+  // === 堀口さん (golden/orange carrier) ===
+  // Cape (flowing majestically)
+  const capeWave = Math.sin(frameCount * 0.2) * 8;
+  ctx.fillStyle = '#FF8F00';
+  ctx.beginPath();
+  ctx.moveTo(0, 5);
+  ctx.lineTo(-15 + capeWave, 55);
+  ctx.lineTo(-5 + capeWave * 0.5, 60);
+  ctx.lineTo(5, 45);
+  ctx.closePath();
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(40, 5);
+  ctx.lineTo(55 - capeWave, 55);
+  ctx.lineTo(45 - capeWave * 0.5, 60);
+  ctx.lineTo(35, 45);
+  ctx.closePath();
+  ctx.fill();
+
+  // Body
+  ctx.fillStyle = '#FFB300';
+  ctx.fillRect(5, 10, 30, 35);
+  // Head
+  ctx.fillStyle = '#FF8F00';
+  ctx.beginPath();
+  ctx.arc(20, 2, 15, 0, Math.PI * 2);
+  ctx.fill();
+  // Crown/tiara
+  ctx.fillStyle = '#FFD700';
+  ctx.beginPath();
+  ctx.moveTo(8, -8);
+  ctx.lineTo(11, -16);
+  ctx.lineTo(15, -10);
+  ctx.lineTo(20, -18);
+  ctx.lineTo(25, -10);
+  ctx.lineTo(29, -16);
+  ctx.lineTo(32, -8);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = '#FFA000';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  // Eyes (confident)
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(13, -2, 6, 5);
+  ctx.fillRect(22, -2, 6, 5);
+  ctx.fillStyle = '#333';
+  ctx.fillRect(16, -1, 2, 3);
+  ctx.fillRect(25, -1, 2, 3);
+  // Star eyes sparkle
+  if (frameCount % 15 < 5) {
+    ctx.fillStyle = '#FFD700';
+    ctx.font = '6px serif';
+    ctx.fillText('✦', 19, -1);
+    ctx.fillText('✦', 28, -1);
+  }
+  // Confident smile
+  ctx.strokeStyle = '#fff';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(20, 6, 7, 0.1, Math.PI - 0.1);
+  ctx.stroke();
+  // Arms (spread out, flying pose)
+  ctx.fillStyle = '#FFB300';
+  ctx.beginPath();
+  ctx.moveTo(0, 15);
+  ctx.lineTo(-12, 8);
+  ctx.lineTo(-10, 14);
+  ctx.lineTo(5, 20);
+  ctx.closePath();
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(40, 15);
+  ctx.lineTo(52, 8);
+  ctx.lineTo(50, 14);
+  ctx.lineTo(35, 20);
+  ctx.closePath();
+  ctx.fill();
+  // Legs (together, flying)
+  ctx.fillStyle = '#FF8F00';
+  ctx.fillRect(12, 43, 8, 14);
+  ctx.fillRect(20, 43, 8, 14);
+  // Label
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 9px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('堀口', 20, 35);
+
+  // === 近藤くん (held above, enjoying the ride) ===
+  ctx.fillStyle = COLORS.kondo;
+  ctx.fillRect(10, -30, 22, 16);
+  ctx.fillStyle = '#e6d55a';
+  ctx.beginPath();
+  ctx.arc(21, -36, 10, 0, Math.PI * 2);
+  ctx.fill();
+  // Happy eyes (^_^)
+  ctx.strokeStyle = '#333';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.arc(17, -38, 3, Math.PI, 0);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(25, -38, 3, Math.PI, 0);
+  ctx.stroke();
+  // Big smile
+  ctx.beginPath();
+  ctx.arc(21, -33, 4, 0, Math.PI);
+  ctx.stroke();
+  ctx.fillStyle = '#333';
+  ctx.font = 'bold 7px sans-serif';
+  ctx.fillText('近藤', 21, -20);
+
+  // Golden aura
+  ctx.globalAlpha = 0.2 + Math.sin(frameCount * 0.15) * 0.1;
+  ctx.fillStyle = '#FFD700';
+  ctx.beginPath();
+  ctx.arc(20, 15, 50, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.globalAlpha = 1;
+
+  ctx.restore();
+}
+
+function drawCharacter() {
+  const bounce = Math.sin(frameCount * 0.15) * 3;
+  const switchOffset = switchAnimation > 0 ? Math.sin(switchAnimation * 0.5) * 5 : 0;
+  const flying = horiguchiPower > 0;
+  const currentPower = flying ? horiguchiPower : (isOnbu ? hiraguchiPower : takeharaPower);
+  const powered = !flying && ((isOnbu && hiraguchiPower > 0) || (!isOnbu && takeharaPower > 0));
+  const scale = (powered || flying) ? 1.15 : 1;
+
+  // Blinking when power is about to expire (last 60 frames = ~1 second)
+  const BLINK_THRESHOLD = 60;
+  if ((powered || flying) && currentPower < BLINK_THRESHOLD) {
+    const blinkSpeed = currentPower < 30 ? 3 : 5;
+    if (Math.floor(frameCount / blinkSpeed) % 2 === 0) {
+      return;
+    }
+  }
+
+  // Draw Horiguchi mode (flying)
+  if (flying) {
+    drawHoriguchiMode(bounce);
+    return;
+  }
+
+  ctx.save();
+  ctx.translate(PLAYER_X, playerY + bounce);
+  if (powered) {
+    ctx.translate(20, 30);
+    ctx.scale(scale, scale);
+    ctx.translate(-20, -30);
+  }
+
+  if (isOnbu) {
+    const hp = hiraguchiPower > 0;
+    // === 平口さん (carrier) - green ===
+    if (hp) {
+      // Powered: muscular body (wider torso)
+      ctx.fillStyle = '#E65100';
+      // Broad shoulders
+      ctx.fillRect(0, 25, 40, 10);
+      // Torso (V-shape)
+      ctx.beginPath();
+      ctx.moveTo(0, 25);
+      ctx.lineTo(5, 60);
+      ctx.lineTo(35, 60);
+      ctx.lineTo(40, 25);
+      ctx.fill();
+      // Left bicep
+      ctx.beginPath();
+      ctx.arc(-4, 38, 9, 0, Math.PI * 2);
+      ctx.fill();
+      // Right bicep
+      ctx.beginPath();
+      ctx.arc(44, 38, 9, 0, Math.PI * 2);
+      ctx.fill();
+      // Chest line
+      ctx.strokeStyle = '#BF360C';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(20, 28);
+      ctx.lineTo(20, 45);
+      ctx.stroke();
+      // Pec lines
+      ctx.beginPath();
+      ctx.arc(13, 35, 8, -0.5, 0.8);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(27, 35, 8, Math.PI - 0.8, Math.PI + 0.5);
+      ctx.stroke();
+      // Head (slightly bigger)
+      ctx.fillStyle = '#D84315';
+      ctx.beginPath();
+      ctx.arc(20, 16, 16, 0, Math.PI * 2);
+      ctx.fill();
+      // Hachimaki (headband)
+      ctx.fillStyle = '#F44336';
+      ctx.fillRect(4, 10, 32, 5);
+      // Hachimaki tail
+      ctx.fillStyle = '#F44336';
+      ctx.beginPath();
+      ctx.moveTo(36, 10);
+      ctx.lineTo(44, 6);
+      ctx.lineTo(42, 14);
+      ctx.closePath();
+      ctx.fill();
+      // Eyes (determined)
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(13, 14, 6, 5);
+      ctx.fillRect(22, 14, 6, 5);
+      ctx.fillStyle = '#333';
+      ctx.fillRect(16, 15, 2, 3);
+      ctx.fillRect(25, 15, 2, 3);
+      // Angry brow (determined look)
+      ctx.strokeStyle = '#333';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(12, 12);
+      ctx.lineTo(19, 13);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(28, 13);
+      ctx.lineTo(22, 12);
+      ctx.stroke();
+      // Grin
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(20, 21, 7, 0.1, Math.PI - 0.1);
+      ctx.stroke();
+      // Thick legs
+      ctx.fillStyle = '#E65100';
+      const legAnim = Math.sin(frameCount * 0.3) * 8;
+      ctx.fillRect(5 + legAnim, 58, 12, 16);
+      ctx.fillRect(23 - legAnim, 58, 12, 16);
+      // Label
+      ctx.fillStyle = '#fff';
+      ctx.font = 'bold 9px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('平口', 20, 52);
+    } else {
+      // Normal body
+      ctx.fillStyle = COLORS.hiraguchi;
+      ctx.fillRect(5, 25, 30, 35);
+      // Head
+      ctx.fillStyle = '#2E9E6B';
+      ctx.beginPath();
+      ctx.arc(20, 18, 15, 0, Math.PI * 2);
+      ctx.fill();
+      // Eyes
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(14, 14, 5, 5);
+      ctx.fillRect(22, 14, 5, 5);
+      ctx.fillStyle = '#333';
+      ctx.fillRect(16, 15, 2, 3);
+      ctx.fillRect(24, 15, 2, 3);
+      // Smile
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(20, 20, 6, 0.1, Math.PI - 0.1);
+      ctx.stroke();
+      // Legs (running animation)
+      ctx.fillStyle = COLORS.hiraguchi;
+      const legAnim = Math.sin(frameCount * 0.3) * 8;
+      ctx.fillRect(8 + legAnim, 58, 8, 15);
+      ctx.fillRect(22 - legAnim, 58, 8, 15);
+      // Label
+      ctx.fillStyle = '#fff';
+      ctx.font = 'bold 9px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('平口', 20, 48);
+    }
+
+    // === 近藤くん (on back - high) ===
+    ctx.fillStyle = COLORS.kondo;
+    ctx.fillRect(10, -15 + switchOffset, 25, 20);
+    ctx.fillStyle = '#e6d55a';
+    ctx.beginPath();
+    ctx.arc(22, -22 + switchOffset, 11, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#333';
+    ctx.fillRect(18, -25 + switchOffset, 3, 3);
+    ctx.fillRect(25, -25 + switchOffset, 3, 3);
+    ctx.strokeStyle = '#333';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(22, -19 + switchOffset, 4, 0, Math.PI);
+    ctx.stroke();
+    ctx.fillStyle = '#333';
+    ctx.font = 'bold 8px sans-serif';
+    ctx.fillText('近藤', 22, -5 + switchOffset);
+
+  } else {
+    const tp = takeharaPower > 0;
+
+    if (tp) {
+      // === 武原さん SUPER SENPAI MODE ===
+      // Cape (behind body, flowing)
+      const capeWave = Math.sin(frameCount * 0.15) * 5;
+      ctx.fillStyle = '#1565C0';
+      ctx.beginPath();
+      ctx.moveTo(2, 0);
+      ctx.lineTo(-8 + capeWave, 45);
+      ctx.lineTo(-3 + capeWave * 0.5, 50);
+      ctx.lineTo(5, 40);
+      ctx.closePath();
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(38, 0);
+      ctx.lineTo(48 - capeWave, 45);
+      ctx.lineTo(43 - capeWave * 0.5, 50);
+      ctx.lineTo(35, 40);
+      ctx.closePath();
+      ctx.fill();
+      // Cape collar
+      ctx.fillStyle = '#0D47A1';
+      ctx.beginPath();
+      ctx.moveTo(2, -2);
+      ctx.lineTo(-2, 8);
+      ctx.lineTo(8, 5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(38, -2);
+      ctx.lineTo(42, 8);
+      ctx.lineTo(32, 5);
+      ctx.closePath();
+      ctx.fill();
+
+      // Body (blue)
+      ctx.fillStyle = '#1E88E5';
+      ctx.fillRect(5, 5, 30, 35);
+      // Head
+      ctx.fillStyle = '#1565C0';
+      ctx.beginPath();
+      ctx.arc(20, -2, 15, 0, Math.PI * 2);
+      ctx.fill();
+      // Glasses frame (rainbow cycle)
+      const rainbowColors = ['#FF0000','#FF8800','#FFFF00','#00CC00','#0088FF','#4400FF','#AA00FF'];
+      const rcIdx = Math.floor(frameCount * 0.15) % rainbowColors.length;
+      const rcIdx2 = (rcIdx + 3) % rainbowColors.length;
+      ctx.strokeStyle = rainbowColors[rcIdx];
+      ctx.lineWidth = 2.5;
+      ctx.strokeRect(10, -9, 10, 8);
+      ctx.strokeStyle = rainbowColors[rcIdx2];
+      ctx.strokeRect(21, -9, 10, 8);
+      // Glasses bridge
+      ctx.strokeStyle = rainbowColors[(rcIdx + 1) % rainbowColors.length];
+      ctx.beginPath();
+      ctx.moveTo(20, -5);
+      ctx.lineTo(21, -5);
+      ctx.stroke();
+      // Glasses temples
+      ctx.beginPath();
+      ctx.moveTo(10, -5);
+      ctx.lineTo(5, -8);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(31, -5);
+      ctx.lineTo(36, -8);
+      ctx.stroke();
+      // Glasses lens (rainbow gradient fill)
+      const lGrad1 = ctx.createLinearGradient(11, -8, 19, -2);
+      const lGrad2 = ctx.createLinearGradient(22, -8, 30, -2);
+      for (let ri = 0; ri < rainbowColors.length; ri++) {
+        const ci = (ri + Math.floor(frameCount * 0.1)) % rainbowColors.length;
+        lGrad1.addColorStop(ri / (rainbowColors.length - 1), rainbowColors[ci]);
+        lGrad2.addColorStop(ri / (rainbowColors.length - 1), rainbowColors[(ci + 3) % rainbowColors.length]);
+      }
+      ctx.fillStyle = lGrad1;
+      ctx.fillRect(11, -8, 8, 6);
+      ctx.fillStyle = lGrad2;
+      ctx.fillRect(22, -8, 8, 6);
+      // Lens white glint
+      ctx.fillStyle = 'rgba(255,255,255,0.6)';
+      const glint = (frameCount * 3) % 16;
+      ctx.fillRect(11 + glint % 8, -8, 2, 2);
+      ctx.fillRect(22 + glint % 8, -8, 2, 2);
+      // Doya smile (confident smirk)
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(20, 3, 7, 0.2, Math.PI - 0.6);
+      ctx.stroke();
+      // Arms holding 近藤くん
+      ctx.fillStyle = '#1E88E5';
+      ctx.fillRect(-5, 15, 50, 8);
+      // Legs
+      ctx.fillStyle = '#1565C0';
+      const legAnim2 = Math.sin(frameCount * 0.3) * 8;
+      ctx.fillRect(8 + legAnim2, 38, 8, 15);
+      ctx.fillRect(22 - legAnim2, 38, 8, 15);
+      // Label
+      ctx.fillStyle = '#fff';
+      ctx.font = 'bold 9px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('武原', 20, 30);
+    } else {
+      // === 武原さん (normal) - pink ===
+      ctx.fillStyle = COLORS.takehara;
+      ctx.fillRect(5, 5, 30, 35);
+      // Head
+      ctx.fillStyle = '#E91E90';
+      ctx.beginPath();
+      ctx.arc(20, -2, 15, 0, Math.PI * 2);
+      ctx.fill();
+      // Glasses frame
+      ctx.strokeStyle = '#333';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(12, -8, 8, 7);
+      ctx.strokeRect(21, -8, 8, 7);
+      // Glasses bridge
+      ctx.beginPath();
+      ctx.moveTo(20, -5);
+      ctx.lineTo(21, -5);
+      ctx.stroke();
+      // Glasses temples
+      ctx.beginPath();
+      ctx.moveTo(12, -5);
+      ctx.lineTo(8, -7);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(29, -5);
+      ctx.lineTo(33, -7);
+      ctx.stroke();
+      // Eyes (behind glasses)
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(14, -7, 5, 5);
+      ctx.fillRect(22, -7, 5, 5);
+      ctx.fillStyle = '#333';
+      ctx.fillRect(16, -6, 2, 3);
+      ctx.fillRect(24, -6, 2, 3);
+      // Smile
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(20, 2, 6, 0.1, Math.PI - 0.1);
+      ctx.stroke();
+      // Arms holding 近藤くん
+      ctx.fillStyle = COLORS.takehara;
+      ctx.fillRect(-5, 15, 50, 8);
+      // Legs
+      const legAnim2 = Math.sin(frameCount * 0.3) * 8;
+      ctx.fillRect(8 + legAnim2, 38, 8, 15);
+      ctx.fillRect(22 - legAnim2, 38, 8, 15);
+      // Label
+      ctx.fillStyle = '#fff';
+      ctx.font = 'bold 9px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('武原', 20, 30);
+    }
+
+    // === 近藤くん (in arms - low) ===
+    ctx.fillStyle = COLORS.kondo;
+    ctx.fillRect(5, 10 + switchOffset, 20, 15);
+    ctx.fillStyle = '#e6d55a';
+    ctx.beginPath();
+    ctx.arc(15, 6 + switchOffset, 9, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#333';
+    ctx.fillRect(11, 4 + switchOffset, 3, 2);
+    ctx.fillRect(17, 4 + switchOffset, 3, 2);
+    ctx.fillStyle = '#333';
+    ctx.font = 'bold 7px sans-serif';
+    ctx.fillText('近藤', 15, 22 + switchOffset);
+  }
+
+  ctx.restore();
+}
+
+function drawObstacle(obs) {
+  ctx.save();
+  ctx.translate(obs.x, obs.y);
+
+  const glowColor = obs.isUpper ? 'rgba(255,107,107,0.3)' : 'rgba(255,165,0,0.3)';
+  ctx.shadowColor = glowColor;
+  ctx.shadowBlur = 15;
+
+  ctx.font = `${Math.max(obs.w, obs.h) - 5}px serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(obs.emoji, obs.w / 2, obs.h / 2);
+
+  ctx.shadowBlur = 0;
+
+  if (obs.x > canvas.width - 100) {
+    ctx.fillStyle = obs.isUpper ? 'rgba(255,100,100,0.6)' : 'rgba(255,200,100,0.6)';
+    ctx.font = 'bold 10px sans-serif';
+    ctx.fillText(obs.isUpper ? '↑上' : '↓下', obs.w / 2, obs.h + 15);
+  }
+
+  ctx.restore();
+}
+
+function drawItem(item) {
+  ctx.save();
+  const bob = Math.sin(frameCount * 0.08 + item.bobOffset) * 5;
+  ctx.translate(item.x, item.y + bob);
+
+  // Glowing halo
+  const haloColors = { coffee: '#FFCC80', dumbbell: '#FFB74D', book: '#90CAF9', horiguchi: '#FFD700' };
+  ctx.fillStyle = haloColors[item.kind];
+  ctx.globalAlpha = 0.3 + Math.sin(frameCount * 0.1) * 0.15;
+  ctx.beginPath();
+  ctx.arc(item.w / 2, item.h / 2, 22, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.globalAlpha = 1;
+
+  // Emoji
+  ctx.font = '28px serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(item.emoji, item.w / 2, item.h / 2);
+
+  ctx.restore();
+}
+
+function drawParticles() {
+  for (const p of particles) {
+    const alpha = p.life / p.maxLife;
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.size * alpha, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawFloatingTexts() {
+  for (const ft of floatingTexts) {
+    const alpha = ft.life / ft.maxLife;
+    const rise = (ft.maxLife - ft.life) * 1.2;
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = ft.color;
+    ctx.font = 'bold 16px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(ft.text, ft.x + 20, ft.y - rise);
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawDialogue() {
+  if (!dialogue || dialogue.life <= 0) return;
+
+  const ml = dialogue.maxLife > 9000 ? 180 : dialogue.maxLife; // game over uses 9999
+  const effectiveLife = Math.min(dialogue.life, ml);
+  const alpha = effectiveLife < 30 ? effectiveLife / 30 : (effectiveLife > 150 ? (ml - effectiveLife) / 30 : 1);
+  ctx.save();
+  ctx.globalAlpha = Math.min(alpha, 1);
+
+  const text = `「${dialogue.text}」`;
+  ctx.font = 'bold 16px sans-serif';
+  const metrics = ctx.measureText(text);
+  const tw = metrics.width + 24;
+  const th = 34;
+
+  // Position bubble above the character, offset to the right so it's readable
+  const bounce = Math.sin(frameCount * 0.15) * 3;
+  const charTopY = gameState === GAME_STATE.GAMEOVER ? 200 : playerY + bounce - 40;
+  const bubbleX = PLAYER_X + 50;
+  const bubbleY = charTopY - th - 15;
+  // Clamp so bubble stays on screen
+  const bx = Math.max(5, Math.min(bubbleX, canvas.width - tw - 5));
+  const by = Math.max(5, bubbleY);
+
+  // Rounded rect helper
+  function drawRoundedRect(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.arcTo(x + w, y, x + w, y + r, r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.arcTo(x + w, y + h, x + w - r, y + h, r);
+    ctx.lineTo(x + r, y + h);
+    ctx.arcTo(x, y + h, x, y + h - r, r);
+    ctx.lineTo(x, y + r);
+    ctx.arcTo(x, y, x + r, y, r);
+    ctx.closePath();
+  }
+
+  // Speech bubble background
+  ctx.fillStyle = 'rgba(255,255,255,0.94)';
+  drawRoundedRect(bx, by, tw, th, 10);
+  ctx.fill();
+
+  // Border
+  ctx.strokeStyle = dialogue.color;
+  ctx.lineWidth = 2.5;
+  drawRoundedRect(bx, by, tw, th, 10);
+  ctx.stroke();
+
+  // Tail (triangle pointing to character)
+  const tailX = Math.min(bx + 20, bx + tw / 2);
+  const tailY = by + th;
+  ctx.fillStyle = 'rgba(255,255,255,0.94)';
+  ctx.beginPath();
+  ctx.moveTo(tailX - 6, tailY - 1);
+  ctx.lineTo(tailX - 12, tailY + 14);
+  ctx.lineTo(tailX + 6, tailY - 1);
+  ctx.closePath();
+  ctx.fill();
+  // Tail border
+  ctx.strokeStyle = dialogue.color;
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.moveTo(tailX - 7, tailY);
+  ctx.lineTo(tailX - 12, tailY + 14);
+  ctx.lineTo(tailX + 7, tailY);
+  ctx.stroke();
+  // Cover the tail-bubble joint with white fill
+  ctx.fillStyle = 'rgba(255,255,255,0.94)';
+  ctx.fillRect(tailX - 8, tailY - 3, 16, 5);
+
+  // Speaker name label
+  ctx.fillStyle = dialogue.color;
+  ctx.font = 'bold 10px sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText(dialogue.speaker, bx + 8, by + 12);
+
+  // Text
+  ctx.fillStyle = '#333';
+  ctx.font = 'bold 15px sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText(text, bx + 10, by + 27);
+
+  ctx.restore();
+}
+
+function drawPowerUpUI() {
+  let y = 45;
+  ctx.textAlign = 'left';
+
+  if (hiraguchiPower > 0) {
+    const ratio = hiraguchiPower / POWERUP_DURATION;
+    ctx.fillStyle = '#FF6D00';
+    ctx.font = 'bold 12px sans-serif';
+    ctx.fillText('💪 平口パワー', 15, y);
+    // Bar background
+    ctx.fillStyle = 'rgba(0,0,0,0.15)';
+    ctx.fillRect(110, y - 9, 60, 8);
+    // Bar fill
+    ctx.fillStyle = '#FFB74D';
+    ctx.fillRect(110, y - 9, 60 * ratio, 8);
+    y += 18;
+  }
+  if (takeharaPower > 0) {
+    const ratio = takeharaPower / POWERUP_DURATION;
+    ctx.fillStyle = '#1565C0';
+    ctx.font = 'bold 12px sans-serif';
+    ctx.fillText('📖 武原パワー', 15, y);
+    ctx.fillStyle = 'rgba(0,0,0,0.15)';
+    ctx.fillRect(110, y - 9, 60, 8);
+    ctx.fillStyle = '#90CAF9';
+    ctx.fillRect(110, y - 9, 60 * ratio, 8);
+    y += 18;
+  }
+  if (coffeeTimer > 0) {
+    const ratio = coffeeTimer / COFFEE_DURATION;
+    ctx.fillStyle = '#6D4C41';
+    ctx.font = 'bold 12px sans-serif';
+    ctx.fillText('☕ スロー', 15, y);
+    ctx.fillStyle = 'rgba(0,0,0,0.15)';
+    ctx.fillRect(110, y - 9, 60, 8);
+    ctx.fillStyle = '#BCAAA4';
+    ctx.fillRect(110, y - 9, 60 * ratio, 8);
+    y += 18;
+  }
+  if (horiguchiPower > 0) {
+    const ratio = horiguchiPower / HORIGUCHI_DURATION;
+    ctx.fillStyle = '#FF6F00';
+    ctx.font = 'bold 12px sans-serif';
+    ctx.fillText('⭐ 堀口さん', 15, y);
+    ctx.fillStyle = 'rgba(0,0,0,0.15)';
+    ctx.fillRect(110, y - 9, 60, 8);
+    ctx.fillStyle = '#FFD700';
+    ctx.fillRect(110, y - 9, 60 * ratio, 8);
+  }
+}
+
+function drawLaneIndicators() {
+  ctx.globalAlpha = 0.15;
+  ctx.fillStyle = isOnbu ? '#ff0000' : '#00ff00';
+  ctx.fillRect(0, UPPER_OBSTACLE_Y - 20, canvas.width, 60);
+  ctx.fillStyle = isOnbu ? '#00ff00' : '#ff0000';
+  ctx.fillRect(0, LOWER_OBSTACLE_Y - 20, canvas.width, 60);
+  ctx.globalAlpha = 1;
+
+  ctx.font = 'bold 12px sans-serif';
+  ctx.textAlign = 'right';
+  ctx.fillStyle = isOnbu ? 'rgba(200,50,50,0.8)' : 'rgba(50,150,50,0.7)';
+  ctx.fillText(isOnbu ? '⚠ 危険' : '✓ 安全', canvas.width - 10, UPPER_OBSTACLE_Y + 10);
+  ctx.fillStyle = isOnbu ? 'rgba(50,150,50,0.7)' : 'rgba(200,50,50,0.8)';
+  ctx.fillText(isOnbu ? '✓ 安全' : '⚠ 危険', canvas.width - 10, LOWER_OBSTACLE_Y + 10);
+}
+
+function drawTitle() {
+  ctx.fillStyle = 'rgba(255,255,255,0.75)';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  ctx.textAlign = 'center';
+
+  ctx.fillStyle = '#FF80AB';
+  ctx.font = 'bold 50px sans-serif';
+  ctx.fillText('おんぶにだっこラン！', canvas.width / 2 + 2, 122);
+  ctx.fillStyle = '#E91E63';
+  ctx.font = 'bold 50px sans-serif';
+  ctx.fillText('おんぶにだっこラン！', canvas.width / 2, 120);
+
+  ctx.fillStyle = '#5a3e7a';
+  ctx.font = '18px sans-serif';
+  ctx.fillText('平口さんと武原さんに助けてもらいながら走れ！', canvas.width / 2, 165);
+
+  // Instructions
+  ctx.font = 'bold 15px sans-serif';
+  ctx.fillStyle = '#2E7D32';
+  ctx.fillText('🟢 おんぶ（平口さん）= 高い位置 → 上の障害物に注意！', canvas.width / 2, 210);
+  ctx.fillStyle = '#C2185B';
+  ctx.fillText('🔴 だっこ（武原さん）= 低い位置 → 下の障害物に注意！', canvas.width / 2, 235);
+
+  // Items info
+  ctx.font = 'bold 14px sans-serif';
+  ctx.fillStyle = '#5a3e7a';
+  ctx.fillText('― アイテム ―', canvas.width / 2, 275);
+  ctx.font = '13px sans-serif';
+  ctx.fillStyle = '#E65100';
+  ctx.fillText('💪 ダンベル → 平口さんパワーUP！上の障害物を破壊', canvas.width / 2, 298);
+  ctx.fillStyle = '#1565C0';
+  ctx.fillText('📖 技術書 → 武原さんパワーUP！下の障害物を消滅', canvas.width / 2, 318);
+  ctx.fillStyle = '#6D4C41';
+  ctx.fillText('☕ コーヒー → スピードダウンでほっと一息', canvas.width / 2, 338);
+  ctx.fillStyle = '#FF6F00';
+  ctx.fillText('⭐ 堀口さん → 激レア！空を高速飛行で無敵！', canvas.width / 2, 358);
+
+  ctx.fillStyle = '#666';
+  ctx.font = '14px sans-serif';
+  ctx.fillText('スペースキー or クリック で切り替え', canvas.width / 2, 390);
+
+  if (highScore > 0) {
+    ctx.fillStyle = '#FF6F00';
+    ctx.font = 'bold 16px sans-serif';
+    ctx.fillText(`ハイスコア: ${highScore}`, canvas.width / 2, 418);
+  }
+
+  ctx.fillStyle = '#E91E63';
+  ctx.globalAlpha = 0.5 + Math.sin(frameCount * 0.08) * 0.5;
+  ctx.font = 'bold 22px sans-serif';
+  ctx.fillText('▶ スペースキー or クリック でスタート ◀', canvas.width / 2, 465);
+  ctx.globalAlpha = 1;
+}
+
+function drawGameOver() {
+  ctx.fillStyle = 'rgba(255,255,255,0.8)';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  ctx.textAlign = 'center';
+
+  ctx.fillStyle = '#E91E63';
+  ctx.font = 'bold 44px sans-serif';
+  ctx.fillText('ゲームオーバー！', canvas.width / 2, 150);
+
+  ctx.fillStyle = '#5a3e7a';
+  ctx.font = '24px sans-serif';
+  ctx.fillText(`スコア: ${score}`, canvas.width / 2, 220);
+
+  if (score >= highScore && score > 0) {
+    ctx.fillStyle = '#FF6F00';
+    ctx.font = 'bold 20px sans-serif';
+    ctx.fillText('🎉 ハイスコア更新！ 🎉', canvas.width / 2, 260);
+  } else {
+    ctx.fillStyle = 'rgba(100,80,120,0.7)';
+    ctx.font = '18px sans-serif';
+    ctx.fillText(`ハイスコア: ${highScore}`, canvas.width / 2, 260);
+  }
+
+  ctx.fillStyle = '#E91E63';
+  ctx.font = 'bold 18px sans-serif';
+  ctx.fillText('平口さん、武原さん、いつもありがとう！', canvas.width / 2, 320);
+
+  ctx.fillStyle = '#5a3e7a';
+  ctx.globalAlpha = 0.5 + Math.sin(frameCount * 0.08) * 0.5;
+  ctx.font = 'bold 20px sans-serif';
+  ctx.fillText('スペースキー or クリック でタイトルへ', canvas.width / 2, 400);
+  ctx.globalAlpha = 1;
+}
+
+// ===== Update =====
+function update() {
+  frameCount++;
+
+  if (gameState !== GAME_STATE.PLAYING) return;
+
+  // Smooth position transition
+  if (horiguchiPower > 0) {
+    playerY += (FLY_Y - playerY) * 0.15; // fly up smoothly
+  } else {
+    playerY += (targetY - playerY) * 0.25;
+  }
+
+  // Increase difficulty
+  if (frameCount % 300 === 0) {
+    baseGameSpeed = Math.min(baseGameSpeed + 0.3, 10);
+    spawnInterval = Math.max(spawnInterval - 5, 35);
+  }
+
+  // Apply speed: horiguchi = fast, coffee = slow
+  if (horiguchiPower > 0) {
+    gameSpeed = baseGameSpeed * 1.8;
+  } else if (coffeeTimer > 0) {
+    gameSpeed = baseGameSpeed * 0.5;
+  } else {
+    gameSpeed = baseGameSpeed;
+  }
+
+  // Background scroll
+  bgOffset += gameSpeed;
+
+  // Spawn obstacles
+  spawnTimer++;
+  if (spawnTimer >= spawnInterval) {
+    spawnTimer = 0;
+    spawnObstacle();
+
+    if (score > 500 && Math.random() < 0.3) {
+      setTimeout(() => {
+        if (gameState === GAME_STATE.PLAYING) spawnObstacle();
+      }, 300);
+    }
+  }
+
+  // Spawn items
+  itemSpawnTimer++;
+  if (itemSpawnTimer >= 450 + Math.random() * 300) {
+    itemSpawnTimer = 0;
+    spawnItem();
+  }
+
+  // Update obstacles
+  for (let i = obstacles.length - 1; i >= 0; i--) {
+    const obs = obstacles[i];
+    obs.x -= gameSpeed;
+
+    // Remove off-screen (must be before any continue)
+    if (obs.x < -60) {
+      obstacles.splice(i, 1);
+      continue;
+    }
+
+    // Horiguchi power: flying above everything, skip all collisions
+    // Also invincible while landing (playerY hasn't returned to target yet)
+    const isFlying = horiguchiPower > 0;
+    const isLanding = horiguchiPower === 0 && Math.abs(playerY - targetY) > 10;
+    if (isFlying || isLanding) {
+      if (!obs.passed && obs.x + obs.w < PLAYER_X) {
+        obs.passed = true;
+        score += isFlying ? 15 : 10;
+      }
+      continue;
+    }
+
+    // Check if powered up and obstacle should be destroyed
+    if (checkCollision(obs)) {
+      if (obs.isUpper && isOnbu && hiraguchiPower > 0) {
+        destroyObstacle(obs, i);
+        continue;
+      }
+      if (!obs.isUpper && !isOnbu && takeharaPower > 0) {
+        destroyObstacle(obs, i);
+        continue;
+      }
+      gameOver();
+      return;
+    }
+
+    // Score when passed
+    if (!obs.passed && obs.x + obs.w < PLAYER_X) {
+      obs.passed = true;
+      score += 10;
+      for (let j = 0; j < 3; j++) {
+        particles.push({
+          x: PLAYER_X + 40,
+          y: playerY,
+          vx: Math.random() * 3,
+          vy: -Math.random() * 3 - 1,
+          life: 25,
+          maxLife: 25,
+          color: COLORS.kondo,
+          size: 3,
+        });
+      }
+    }
+
+  }
+
+  // Update items
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i];
+    item.x -= gameSpeed;
+
+    if (checkItemCollision(item)) {
+      collectItem(item);
+      items.splice(i, 1);
+      continue;
+    }
+
+    if (item.x < -60) {
+      items.splice(i, 1);
+    }
+  }
+
+  // Update particles
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.x += p.vx;
+    p.y += p.vy;
+    p.life--;
+    if (p.life <= 0) particles.splice(i, 1);
+  }
+
+  // Update floating texts
+  for (let i = floatingTexts.length - 1; i >= 0; i--) {
+    floatingTexts[i].life--;
+    if (floatingTexts[i].life <= 0) floatingTexts.splice(i, 1);
+  }
+
+  // Power-up timers
+  if (hiraguchiPower > 0) hiraguchiPower--;
+  if (takeharaPower > 0) takeharaPower--;
+  if (coffeeTimer > 0) coffeeTimer--;
+  if (horiguchiPower > 0) {
+    horiguchiPower--;
+    score += 2; // bonus score while flying
+    // Speed line particles
+    if (frameCount % 2 === 0) {
+      particles.push({
+        x: PLAYER_X + 50 + Math.random() * 30,
+        y: playerY + Math.random() * 50 - 10,
+        vx: -8 - Math.random() * 6,
+        vy: (Math.random() - 0.5) * 2,
+        life: 12,
+        maxLife: 12,
+        color: ['#FFD700', '#FFF176', '#FFAB00'][Math.floor(Math.random() * 3)],
+        size: 2 + Math.random() * 2,
+      });
+    }
+  }
+
+  // Update score
+  score++;
+
+  // Dialogue milestone check
+  for (const milestone of Object.keys(DIALOGUES).map(Number).sort((a, b) => a - b)) {
+    if (score >= milestone && lastDialogueMilestone < milestone) {
+      showDialogue(DIALOGUES[milestone]);
+      lastDialogueMilestone = milestone;
+    }
+  }
+
+  // Dialogue timer
+  if (dialogue && dialogue.life > 0) dialogue.life--;
+
+  // Switch animation
+  if (switchAnimation > 0) switchAnimation--;
+
+  // Shake & flash decay
+  shakeX *= 0.9;
+  shakeY *= 0.9;
+  flashAlpha *= 0.9;
+
+  // Update UI
+  scoreDisplay.textContent = `スコア: ${score}`;
+  stateDisplay.innerHTML = isOnbu
+    ? `<span style="color:#2E7D32">🟢 おんぶ（平口さん）</span>`
+    : `<span style="color:#C2185B">🔴 だっこ（武原さん）</span>`;
+}
+
+function gameOver() {
+  gameState = GAME_STATE.GAMEOVER;
+  shakeX = 10;
+  shakeY = 5;
+  flashAlpha = 0.5;
+
+  if (score > highScore) {
+    highScore = score;
+    localStorage.setItem('onbuDakkoHighScore', String(highScore));
+  }
+
+  for (let i = 0; i < 20; i++) {
+    particles.push({
+      x: PLAYER_X + 20,
+      y: playerY + 20,
+      vx: (Math.random() - 0.5) * 10,
+      vy: (Math.random() - 0.5) * 10,
+      life: 30 + Math.random() * 20,
+      maxLife: 50,
+      color: ['#E91E63', '#FFD700', '#3CB371'][Math.floor(Math.random() * 3)],
+      size: 4 + Math.random() * 6,
+    });
+  }
+
+  // Random game over dialogue
+  const goD = GAMEOVER_DIALOGUES[Math.floor(Math.random() * GAMEOVER_DIALOGUES.length)];
+  dialogue = { ...goD, life: 9999, maxLife: 9999 };
+
+  stateDisplay.innerHTML = '';
+  helpDisplay.textContent = '';
+}
+
+// ===== Render =====
+function render() {
+  ctx.save();
+  ctx.translate(shakeX * (Math.random() - 0.5), shakeY * (Math.random() - 0.5));
+
+  drawBackground();
+
+  if (gameState === GAME_STATE.PLAYING) {
+    drawLaneIndicators();
+  }
+
+  // Draw items
+  for (const item of items) {
+    drawItem(item);
+  }
+
+  // Draw obstacles
+  for (const obs of obstacles) {
+    drawObstacle(obs);
+  }
+
+  // Draw character with aura
+  if (gameState !== GAME_STATE.TITLE) {
+    drawPowerAura();
+    drawCharacter();
+  }
+
+  drawParticles();
+  drawFloatingTexts();
+
+  // Flash effect
+  if (flashAlpha > 0.01) {
+    ctx.fillStyle = `rgba(255,100,150,${flashAlpha})`;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  }
+
+  ctx.restore();
+
+  // Power-up UI bars & dialogue
+  if (gameState === GAME_STATE.PLAYING || gameState === GAME_STATE.GAMEOVER) {
+    drawDialogue();
+  }
+  if (gameState === GAME_STATE.PLAYING) {
+    drawPowerUpUI();
+  }
+
+  // Overlays
+  if (gameState === GAME_STATE.TITLE) {
+    drawTitle();
+  } else if (gameState === GAME_STATE.GAMEOVER) {
+    drawGameOver();
+  }
+}
+
+// ===== Game Loop =====
+function gameLoop() {
+  update();
+  render();
+  requestAnimationFrame(gameLoop);
+}
+
+// ===== Start =====
+helpDisplay.textContent = 'スペースキー or クリック でスタート';
+gameLoop();
+</script>
+</body>
+</html>
